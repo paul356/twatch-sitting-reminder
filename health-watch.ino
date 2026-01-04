@@ -1,4 +1,5 @@
 #include "config.h"
+#include <WiFi.h>
 
 // Declare custom fonts
 LV_FONT_DECLARE(liquidCrystal_nor_64);
@@ -7,16 +8,30 @@ LV_FONT_DECLARE(liquidCrystal_nor_24);
 // Timer and motor configuration
 #define uS_TO_S_FACTOR 1000000ULL  // Conversion factor for micro seconds to seconds
 #define TIME_TO_SLEEP  5           // Time ESP32 will go to sleep (in seconds)
-#define DISPLAY_TIME   5000        // Display on time in milliseconds (3 seconds)
+#define DISPLAY_TIME   10000        // Display on time in milliseconds (3 seconds)
 #define MOTOR_PIN      4           // GPIO04 for motor
 
 TTGOClass *watch = nullptr;
 RTC_Date currentTime;
 RTC_DATA_ATTR int lastVibratedHour = -1;  // Store in RTC memory to persist through deep sleep
+RTC_DATA_ATTR int lastSyncDay = -1;       // Store last NTP sync day to persist through deep sleep
 bool irq = false;
 bool wokeByTouch = false;  // Flag to track if woken by touch
 lv_obj_t *timeLabel = nullptr;
 lv_obj_t *dateLabel = nullptr;
+
+// Async NTP sync state machine
+enum NTPSyncState {
+    NTP_IDLE,
+    NTP_WIFI_CONNECTING,
+    NTP_TIME_WAITING,
+    NTP_COMPLETE
+};
+
+NTPSyncState ntpState = NTP_IDLE;
+unsigned long ntpStateStartTime = 0;
+const unsigned long NTP_WIFI_TIMEOUT = 10000;  // 10 seconds
+const unsigned long NTP_TIME_TIMEOUT = 5000;   // 5 seconds
 
 // Vibrate motor to remind user
 void vibrateMotor(int duration_ms = 200) {
@@ -24,6 +39,96 @@ void vibrateMotor(int duration_ms = 200) {
     digitalWrite(MOTOR_PIN, HIGH);
     delay(duration_ms);
     digitalWrite(MOTOR_PIN, LOW);
+}
+
+// Start async NTP sync
+void startNTPSync() {
+    if (ntpState != NTP_IDLE) {
+        return;  // Already syncing
+    }
+    
+    Serial.println("Starting async NTP sync...");
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    ntpState = NTP_WIFI_CONNECTING;
+    ntpStateStartTime = millis();
+}
+
+// Process async NTP sync (call this in loop)
+void processNTPSync() {
+    if (ntpState == NTP_IDLE || ntpState == NTP_COMPLETE) {
+        return;
+    }
+    
+    unsigned long currentMillis = millis();
+    
+    switch (ntpState) {
+        case NTP_WIFI_CONNECTING:
+            if (WiFi.status() == WL_CONNECTED) {
+                Serial.println("WiFi connected! Configuring NTP...");
+                configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
+                ntpState = NTP_TIME_WAITING;
+                ntpStateStartTime = currentMillis;
+            } else if (currentMillis - ntpStateStartTime > NTP_WIFI_TIMEOUT) {
+                Serial.println("WiFi connection timeout!");
+                WiFi.disconnect(true);
+                WiFi.mode(WIFI_OFF);
+                ntpState = NTP_IDLE;
+            }
+            break;
+            
+        case NTP_TIME_WAITING: {
+            struct tm timeinfo;
+            if (getLocalTime(&timeinfo)) {
+                // Successfully got time from NTP
+                watch->rtc->setDateTime(timeinfo.tm_year + 1900, 
+                                       timeinfo.tm_mon + 1, 
+                                       timeinfo.tm_mday, 
+                                       timeinfo.tm_hour, 
+                                       timeinfo.tm_min, 
+                                       timeinfo.tm_sec);
+                
+                Serial.println("NTP sync successful!");
+                Serial.printf("Time set to: %04d-%02d-%02d %02d:%02d:%02d\n",
+                              timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
+                              timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+                
+                // Update last sync day
+                lastSyncDay = timeinfo.tm_mday;
+                
+                // Vibrate briefly to indicate successful sync
+                vibrateMotor(100);
+                
+                // Disconnect WiFi to save power
+                WiFi.disconnect(true);
+                WiFi.mode(WIFI_OFF);
+                
+                ntpState = NTP_COMPLETE;
+            } else if (currentMillis - ntpStateStartTime > NTP_TIME_TIMEOUT) {
+                Serial.println("NTP time timeout!");
+                WiFi.disconnect(true);
+                WiFi.mode(WIFI_OFF);
+                ntpState = NTP_IDLE;
+            }
+            break;
+        }
+        
+        default:
+            break;
+    }
+}
+
+// Check if NTP sync is needed (once per day)
+void checkAndSyncNTP() {
+    currentTime = watch->rtc->getDateTime();
+    
+    // Sync if never synced or if day has changed
+    if (lastSyncDay == -1 || lastSyncDay != currentTime.day) {
+        Serial.println("Daily NTP sync needed");
+        startNTPSync();
+    } else {
+        Serial.println("NTP sync not needed today");
+    }
 }
 
 // Setup GUI with time display
@@ -86,6 +191,17 @@ void checkHourChange() {
 void goToSleep() {
     Serial.println("Going to sleep...");
     
+    // Ensure WiFi is completely off before sleep
+    if (WiFi.getMode() != WIFI_OFF) {
+        Serial.println("Turning off WiFi for deep sleep...");
+        WiFi.disconnect(true);
+        WiFi.mode(WIFI_OFF);
+        delay(100);  // Give WiFi time to shut down
+    }
+    
+    // Reset NTP state for next wake
+    ntpState = NTP_IDLE;
+    
     // Set screen and touch to sleep mode
     watch->displaySleep();
     
@@ -132,6 +248,9 @@ void setup()
     pinMode(MOTOR_PIN, OUTPUT);
     digitalWrite(MOTOR_PIN, LOW);
     
+    // Check and sync NTP time (once per day)
+    checkAndSyncNTP();
+    
     // Check if hour changed (and vibrate if needed) - do this even without display
     checkHourChange();
     
@@ -169,8 +288,16 @@ void setup()
 
 void loop()
 {
-    // If woken by timer, go back to sleep immediately
+    // Process async NTP sync in background
+    processNTPSync();
+    
+    // If woken by timer, wait for NTP sync to complete before sleeping
     if (!wokeByTouch) {
+        // If NTP sync is in progress, wait for it to complete or timeout
+        if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
+            delay(100);
+            return;
+        }
         goToSleep();
         return;  // Never reached, but for clarity
     }
@@ -186,7 +313,12 @@ void loop()
         lv_task_handler();
         delay(100);
     } else {
-        // 3 seconds passed, go to sleep
+        // Wait for NTP sync to complete before sleeping
+        if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
+            delay(100);
+            return;
+        }
+        // 3 seconds passed and NTP sync done (or wasn't needed), go to sleep
         goToSleep();
     }
 }
