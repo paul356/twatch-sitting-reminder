@@ -4,6 +4,7 @@
 // Declare custom fonts
 LV_FONT_DECLARE(liquidCrystal_nor_64);
 LV_FONT_DECLARE(liquidCrystal_nor_24);
+LV_FONT_DECLARE(robot_light_16);
 
 // Timer and motor configuration
 #define uS_TO_S_FACTOR 1000000ULL  // Conversion factor for micro seconds to seconds
@@ -19,6 +20,7 @@ bool irq = false;
 bool wokeByTouch = false;  // Flag to track if woken by touch
 lv_obj_t *timeLabel = nullptr;
 lv_obj_t *dateLabel = nullptr;
+lv_obj_t *batteryLabel = nullptr;
 
 // Async NTP sync state machine
 enum NTPSyncState {
@@ -136,6 +138,12 @@ lv_obj_t *setupGUI()
 {
     lv_obj_t *screen = lv_scr_act();
     
+    // Create battery label in top right corner
+    batteryLabel = lv_label_create(screen, nullptr);
+    lv_label_set_text(batteryLabel, "100%");
+    lv_obj_set_style_local_text_font(batteryLabel, LV_LABEL_PART_MAIN, LV_STATE_DEFAULT, &robot_light_16);
+    lv_obj_align(batteryLabel, screen, LV_ALIGN_IN_TOP_RIGHT, -5, 5);
+    
     // Create time label with large font
     timeLabel = lv_label_create(screen, nullptr);
     lv_label_set_text(timeLabel, "00:00:00");
@@ -154,6 +162,13 @@ lv_obj_t *setupGUI()
 // Update time display
 void updateTimeDisplay() {
     currentTime = watch->rtc->getDateTime();
+    
+    // Update battery percentage
+    int batteryPercent = watch->power->getBattPercentage();
+    char batteryStr[8];
+    snprintf(batteryStr, sizeof(batteryStr), "%d%%", batteryPercent);
+    lv_label_set_text(batteryLabel, batteryStr);
+    lv_obj_align(batteryLabel, lv_scr_act(), LV_ALIGN_IN_TOP_RIGHT, -5, 5);
     
     // Format time string
     char timeStr[16];
@@ -182,7 +197,7 @@ void checkHourChange() {
     } else if (lastVibratedHour != currentTime.hour) {
         // Hour changed! Vibrate motor to remind user
         Serial.println("Hour changed! Vibrating motor...");
-        vibrateMotor(500);  // Vibrate for 500ms
+        vibrateMotor(600);  // Vibrate for 500ms
         lastVibratedHour = currentTime.hour;
     }
 }
