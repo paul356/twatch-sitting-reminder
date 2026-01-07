@@ -8,13 +8,13 @@ LV_FONT_DECLARE(robot_light_16);
 
 // Timer and motor configuration
 #define uS_TO_S_FACTOR 1000000ULL  // Conversion factor for micro seconds to seconds
-#define TIME_TO_SLEEP  5           // Time ESP32 will go to sleep (in seconds)
+#define TIME_TO_SLEEP  10           // Time ESP32 will go to sleep (in seconds)
 #define DISPLAY_TIME   10000        // Display on time in milliseconds (3 seconds)
 #define MOTOR_PIN      4           // GPIO04 for motor
 
 TTGOClass *watch = nullptr;
 RTC_Date currentTime;
-RTC_DATA_ATTR int lastVibratedHour = -1;  // Store in RTC memory to persist through deep sleep
+RTC_DATA_ATTR int lastVibratedHalfHour = -1;  // Store last half-hour period (hour * 2 + 0 or 1) in RTC memory
 RTC_DATA_ATTR int lastSyncDay = -1;       // Store last NTP sync day to persist through deep sleep
 bool irq = false;
 bool wokeByTouch = false;  // Flag to track if woken by touch
@@ -187,18 +187,29 @@ void updateTimeDisplay() {
     lv_task_handler();
 }
 
-// Check if hour changed and vibrate if needed
+// Check if half-hour changed and vibrate if needed (only between 9:00 and 17:30)
 void checkHourChange() {
     currentTime = watch->rtc->getDateTime();
     
-    if (lastVibratedHour == -1) {
+    // Calculate current half-hour period (0-47, representing 48 half-hours in a day)
+    // hour * 2 gives us 0, 2, 4... 46, and we add 1 if minute >= 30
+    int currentHalfHour = currentTime.hour * 2 + (currentTime.minute >= 30 ? 1 : 0);
+    
+    // Check if we're within the notification time window (9:00 to 17:30)
+    // 9:00 = 18, 17:30 = 35
+    bool inNotificationWindow = (currentHalfHour >= 18 && currentHalfHour <= 35);
+    
+    if (lastVibratedHalfHour == -1) {
         // First boot, just initialize without vibrating
-        lastVibratedHour = currentTime.hour;
-    } else if (lastVibratedHour != currentTime.hour) {
-        // Hour changed! Vibrate motor to remind user
-        Serial.println("Hour changed! Vibrating motor...");
-        vibrateMotor(600);  // Vibrate for 500ms
-        lastVibratedHour = currentTime.hour;
+        lastVibratedHalfHour = currentHalfHour;
+    } else if (inNotificationWindow && currentHalfHour != lastVibratedHalfHour) {
+        // Half-hour changed and we're in notification window! Vibrate motor to remind user
+        Serial.printf("Half-hour reminder at %02d:%02d! Vibrating motor...\n", currentTime.hour, currentTime.minute);
+        vibrateMotor(600);
+        lastVibratedHalfHour = currentHalfHour;
+    } else if (!inNotificationWindow && currentHalfHour != lastVibratedHalfHour) {
+        // Outside notification window - update tracking to prevent duplicate vibrations
+        lastVibratedHalfHour = currentHalfHour;
     }
 }
 
@@ -211,7 +222,7 @@ void goToSleep() {
         Serial.println("Turning off WiFi for deep sleep...");
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
-        delay(100);  // Give WiFi time to shut down
+        delay(500);  // Give WiFi time to shut down
     }
     
     // Reset NTP state for next wake
@@ -310,7 +321,7 @@ void loop()
     if (!wokeByTouch) {
         // If NTP sync is in progress, wait for it to complete or timeout
         if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
-            delay(100);
+            delay(500);
             return;
         }
         goToSleep();
@@ -326,11 +337,11 @@ void loop()
         // Keep updating time for 3 seconds
         updateTimeDisplay();
         lv_task_handler();
-        delay(100);
+        delay(250);
     } else {
         // Wait for NTP sync to complete before sleeping
         if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
-            delay(100);
+            delay(500);
             return;
         }
         // 3 seconds passed and NTP sync done (or wasn't needed), go to sleep
