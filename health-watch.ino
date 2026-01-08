@@ -16,6 +16,7 @@ TTGOClass *watch = nullptr;
 RTC_Date currentTime;
 RTC_DATA_ATTR int lastVibratedHalfHour = -1;  // Store last half-hour period (hour * 2 + 0 or 1) in RTC memory
 RTC_DATA_ATTR int lastSyncDay = -1;       // Store last NTP sync day to persist through deep sleep
+RTC_DATA_ATTR int lastNTPAttemptHour = -1;  // Store last NTP attempt hour to prevent frequent retries
 bool irq = false;
 bool wokeByTouch = false;  // Flag to track if woken by touch
 lv_obj_t *timeLabel = nullptr;
@@ -76,6 +77,9 @@ void processNTPSync() {
                 WiFi.disconnect(true);
                 WiFi.mode(WIFI_OFF);
                 ntpState = NTP_IDLE;
+                // Record this failed attempt hour
+                currentTime = watch->rtc->getDateTime();
+                lastNTPAttemptHour = currentTime.hour;
             }
             break;
             
@@ -111,6 +115,9 @@ void processNTPSync() {
                 WiFi.disconnect(true);
                 WiFi.mode(WIFI_OFF);
                 ntpState = NTP_IDLE;
+                // Record this failed attempt hour
+                currentTime = watch->rtc->getDateTime();
+                lastNTPAttemptHour = currentTime.hour;
             }
             break;
         }
@@ -120,14 +127,20 @@ void processNTPSync() {
     }
 }
 
-// Check if NTP sync is needed (once per day)
+// Check if NTP sync is needed (once per day, or retry once per hour if failed)
 void checkAndSyncNTP() {
     currentTime = watch->rtc->getDateTime();
     
     // Sync if never synced or if day has changed
     if (lastSyncDay == -1 || lastSyncDay != currentTime.day) {
-        Serial.println("Daily NTP sync needed");
-        startNTPSync();
+        // Check if we've already attempted this hour (to prevent frequent retries)
+        if (lastNTPAttemptHour == -1 || lastNTPAttemptHour != currentTime.hour) {
+            Serial.println("Daily NTP sync needed");
+            lastNTPAttemptHour = currentTime.hour;
+            startNTPSync();
+        } else {
+            Serial.println("NTP sync already attempted this hour, waiting...");
+        }
     } else {
         Serial.println("NTP sync not needed today");
     }
@@ -138,22 +151,28 @@ lv_obj_t *setupGUI()
 {
     lv_obj_t *screen = lv_scr_act();
     
+    // Set black background color
+    lv_obj_set_style_local_bg_color(screen, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_BLACK);
+    
     // Create battery label in top right corner
     batteryLabel = lv_label_create(screen, nullptr);
     lv_label_set_text(batteryLabel, "100%");
     lv_obj_set_style_local_text_font(batteryLabel, LV_LABEL_PART_MAIN, LV_STATE_DEFAULT, &robot_light_16);
+    lv_obj_set_style_local_text_color(batteryLabel, LV_LABEL_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_WHITE);
     lv_obj_align(batteryLabel, screen, LV_ALIGN_IN_TOP_RIGHT, -5, 5);
     
     // Create time label with large font
     timeLabel = lv_label_create(screen, nullptr);
     lv_label_set_text(timeLabel, "00:00:00");
     lv_obj_set_style_local_text_font(timeLabel, LV_LABEL_PART_MAIN, LV_STATE_DEFAULT, &liquidCrystal_nor_64);
+    lv_obj_set_style_local_text_color(timeLabel, LV_LABEL_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_WHITE);
     lv_obj_align(timeLabel, screen, LV_ALIGN_CENTER, 0, -30);
     
     // Create date label
     dateLabel = lv_label_create(screen, nullptr);
     lv_label_set_text(dateLabel, "2020-01-01");
     lv_obj_set_style_local_text_font(dateLabel, LV_LABEL_PART_MAIN, LV_STATE_DEFAULT, &liquidCrystal_nor_24);
+    lv_obj_set_style_local_text_color(dateLabel, LV_LABEL_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_WHITE);
     lv_obj_align(dateLabel, screen, LV_ALIGN_CENTER, 0, 30);
     
     return timeLabel;
@@ -222,7 +241,7 @@ void goToSleep() {
         Serial.println("Turning off WiFi for deep sleep...");
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
-        delay(500);  // Give WiFi time to shut down
+        delay(100);  // Give WiFi time to shut down
     }
     
     // Reset NTP state for next wake
@@ -321,7 +340,7 @@ void loop()
     if (!wokeByTouch) {
         // If NTP sync is in progress, wait for it to complete or timeout
         if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
-            delay(500);
+            delay(100);
             return;
         }
         goToSleep();
@@ -337,11 +356,11 @@ void loop()
         // Keep updating time for 3 seconds
         updateTimeDisplay();
         lv_task_handler();
-        delay(250);
+        delay(100);
     } else {
         // Wait for NTP sync to complete before sleeping
         if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
-            delay(500);
+            delay(100);
             return;
         }
         // 3 seconds passed and NTP sync done (or wasn't needed), go to sleep
