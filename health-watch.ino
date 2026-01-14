@@ -17,8 +17,10 @@ RTC_Date currentTime;
 RTC_DATA_ATTR int lastVibratedHalfHour = -1;  // Store last half-hour period (hour * 2 + 0 or 1) in RTC memory
 RTC_DATA_ATTR int lastSyncDay = -1;       // Store last NTP sync day to persist through deep sleep
 RTC_DATA_ATTR int lastNTPAttemptHour = -1;  // Store last NTP attempt hour to prevent frequent retries
-bool irq = false;
+//bool irq = false;
 bool wokeByTouch = false;  // Flag to track if woken by touch
+volatile bool touchInterrupted = false;  // Flag for touch interrupt
+bool displayInitialized = false;  // Flag to track if display system is initialized
 lv_obj_t *timeLabel = nullptr;
 lv_obj_t *dateLabel = nullptr;
 lv_obj_t *batteryLabel = nullptr;
@@ -28,13 +30,15 @@ enum NTPSyncState {
     NTP_IDLE,
     NTP_WIFI_CONNECTING,
     NTP_TIME_WAITING,
+    NTP_FINALIZING,
     NTP_COMPLETE
 };
 
 NTPSyncState ntpState = NTP_IDLE;
 unsigned long ntpStateStartTime = 0;
-const unsigned long NTP_WIFI_TIMEOUT = 10000;  // 10 seconds
+const unsigned long NTP_WIFI_TIMEOUT = 8000;   // 8 seconds
 const unsigned long NTP_TIME_TIMEOUT = 5000;   // 5 seconds
+const unsigned long NTP_FINALIZE_TIMEOUT = 2000; // 3 seconds for WiFi shutdown
 
 // Vibrate motor to remind user
 void vibrateMotor(int duration_ms = 200) {
@@ -42,6 +46,13 @@ void vibrateMotor(int duration_ms = 200) {
     digitalWrite(MOTOR_PIN, HIGH);
     delay(duration_ms);
     digitalWrite(MOTOR_PIN, LOW);
+}
+
+// Shut down WiFi gracefully
+void shutdownWiFi() {
+    Serial.println("Shutting down WiFi...");
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
 }
 
 // Start async NTP sync
@@ -74,12 +85,13 @@ void processNTPSync() {
                 ntpStateStartTime = currentMillis;
             } else if (currentMillis - ntpStateStartTime > NTP_WIFI_TIMEOUT) {
                 Serial.println("WiFi connection timeout!");
-                WiFi.disconnect(true);
-                WiFi.mode(WIFI_OFF);
-                ntpState = NTP_IDLE;
                 // Record this failed attempt hour
                 currentTime = watch->rtc->getDateTime();
                 lastNTPAttemptHour = currentTime.hour;
+                // Move to finalize state to gracefully shut down WiFi
+                shutdownWiFi();
+                ntpState = NTP_FINALIZING;
+                ntpStateStartTime = currentMillis;
             }
             break;
             
@@ -105,22 +117,30 @@ void processNTPSync() {
                 // Vibrate briefly to indicate successful sync
                 vibrateMotor(100);
                 
-                // Disconnect WiFi to save power
-                WiFi.disconnect(true);
-                WiFi.mode(WIFI_OFF);
-                
-                ntpState = NTP_COMPLETE;
+                // Move to finalize state to gracefully shut down WiFi
+                shutdownWiFi();
+                ntpState = NTP_FINALIZING;
+                ntpStateStartTime = currentMillis;
             } else if (currentMillis - ntpStateStartTime > NTP_TIME_TIMEOUT) {
                 Serial.println("NTP time timeout!");
-                WiFi.disconnect(true);
-                WiFi.mode(WIFI_OFF);
-                ntpState = NTP_IDLE;
                 // Record this failed attempt hour
                 currentTime = watch->rtc->getDateTime();
                 lastNTPAttemptHour = currentTime.hour;
+                // Move to finalize state to gracefully shut down WiFi
+                shutdownWiFi();
+                ntpState = NTP_FINALIZING;
+                ntpStateStartTime = currentMillis;
             }
             break;
         }
+        
+        case NTP_FINALIZING:
+            // Wait for WiFi to shut down completely, or timeout
+            if (WiFi.getMode() == WIFI_OFF || currentMillis - ntpStateStartTime > NTP_FINALIZE_TIMEOUT) {
+                Serial.println("WiFi shut down complete");
+                ntpState = NTP_COMPLETE;
+            }
+            break;
         
         default:
             break;
@@ -176,6 +196,29 @@ lv_obj_t *setupGUI()
     lv_obj_align(dateLabel, screen, LV_ALIGN_CENTER, 0, 30);
     
     return timeLabel;
+}
+
+// Initialize display system with all required setup
+void initializeDisplay() {
+    if (displayInitialized) {
+        return;  // Already initialized
+    }
+    
+    Serial.println("Initializing display system...");
+    
+    // Initialize LVGL
+    watch->lvgl_begin();
+    
+    // Setup GUI
+    setupGUI();
+    
+    // Turn on backlight and update display
+    watch->openBL();
+    updateTimeDisplay();
+    lv_task_handler();
+    
+    displayInitialized = true;
+    Serial.println("Display system initialized");
 }
 
 // Update time display
@@ -236,17 +279,11 @@ void checkHourChange() {
 void goToSleep() {
     Serial.println("Going to sleep...");
     
-    // Ensure WiFi is completely off before sleep
-    if (WiFi.getMode() != WIFI_OFF) {
-        Serial.println("Turning off WiFi for deep sleep...");
-        WiFi.disconnect(true);
-        WiFi.mode(WIFI_OFF);
-        delay(100);  // Give WiFi time to shut down
-    }
-    
     // Reset NTP state for next wake
     ntpState = NTP_IDLE;
-    
+
+    // Close BL
+    watch->closeBL();
     // Set screen and touch to sleep mode
     watch->displaySleep();
     
@@ -293,77 +330,76 @@ void setup()
     pinMode(MOTOR_PIN, OUTPUT);
     digitalWrite(MOTOR_PIN, LOW);
     
-    // Check and sync NTP time (once per day)
-    checkAndSyncNTP();
+    // Setup touch interrupt for touch detection (always enabled)
+    pinMode(TOUCH_INT, INPUT_PULLUP);
+    attachInterrupt(TOUCH_INT, [] {
+        touchInterrupted = true;
+    }, FALLING);
     
-    // Check if hour changed (and vibrate if needed) - do this even without display
-    checkHourChange();
-    
-    // Only turn on display and GUI if woken by touch
+    // Only initialize display if woken by touch
     if (wokeByTouch) {
-        // Turn on the backlight
-        watch->openBL();
-        
-        // Initialize LVGL
-        watch->lvgl_begin();
-        
-        // Setup touch interrupt for wakeup detection
-        pinMode(TOUCH_INT, INPUT);
-        pinMode(AXP202_INT, INPUT_PULLUP);
-        attachInterrupt(AXP202_INT, [] {
-            irq = true;
-        }, FALLING);
-        
-        // Enable power button interrupt
-        watch->power->enableIRQ(AXP202_PEK_SHORTPRESS_IRQ, true);
-        watch->power->clearIRQ();
-        
-        // Setup GUI
-        setupGUI();
-        
-        // Update time display
-        updateTimeDisplay();
-        
-        Serial.println("Watch started. Display will turn off in 3 seconds...");
+        initializeDisplay();
+        Serial.println("Watch started. Display will turn off in 10 seconds...");
     } else {
-        // Woken by timer - skip display, just check and sleep
-        Serial.println("Timer wakeup - checking hour and going back to sleep...");
+        // Woken by timer - display not initialized, waiting for touch
+        Serial.println("Timer wakeup - display off, waiting for touch or processing tasks...");
     }
+
+    // Check and sync NTP time (once per day) - non-blocking async
+    checkAndSyncNTP();
 }
 
 void loop()
 {
-    // Process async NTP sync in background
-    processNTPSync();
-    
-    // If woken by timer, wait for NTP sync to complete before sleeping
-    if (!wokeByTouch) {
-        // If NTP sync is in progress, wait for it to complete or timeout
-        if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
-            delay(100);
-            return;
-        }
-        goToSleep();
-        return;  // Never reached, but for clarity
-    }
-    
-    // If woken by touch, display time for 3 seconds
     static unsigned long startTime = millis();
+    static bool hourCheckDone = false;  // Track if hour check completed
+    static unsigned long tick = 0;
+
     unsigned long currentMillis = millis();
     
-    // Update display
-    if (currentMillis - startTime < DISPLAY_TIME) {
-        // Keep updating time for 3 seconds
-        updateTimeDisplay();
-        lv_task_handler();
-        delay(100);
-    } else {
-        // Wait for NTP sync to complete before sleeping
-        if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
-            delay(100);
-            return;
+    // Check for touch interrupt
+    if (touchInterrupted) {
+        touchInterrupted = false;  // Clear the flag
+
+        // Read touch coordinates to clear the touch controller interrupt
+        int16_t x, y;
+        watch->getTouch(x, y);
+        
+        // Initialize display if not already done (e.g., woken by timer)
+        if (!displayInitialized) {
+            initializeDisplay();
+            Serial.println("Touch interrupt - initialize display");
+            startTime = currentMillis;  // Start display timer
+        } else {
+            // Touch detected while display is on - extend display time
+            Serial.println("Touch interrupt - extending display time");
+            startTime = currentMillis;  // Reset display timer
         }
-        // 3 seconds passed and NTP sync done (or wasn't needed), go to sleep
+    }
+
+    // Process async NTP sync in background
+    processNTPSync();
+    if (!hourCheckDone && (ntpState == NTP_IDLE || ntpState == NTP_COMPLETE))
+    {
+        checkHourChange();
+        hourCheckDone = true;
+    }
+
+    // Update display if active
+    if (displayInitialized && currentMillis - startTime < DISPLAY_TIME) {
+        // Keep updating time for display duration
+        if (tick % 2 == 0) {
+            // Update every 100ms
+            updateTimeDisplay();
+            lv_task_handler();
+        }
+        delay(50);
+    } else if (ntpState != NTP_IDLE && ntpState != NTP_COMPLETE) {
+        // Not syncing, display off - can sleep if conditions met
+        delay(50);
+    } else {
         goToSleep();
     }
+
+    tick++;
 }
