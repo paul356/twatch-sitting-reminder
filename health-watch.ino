@@ -245,8 +245,6 @@ void updateTimeDisplay() {
              currentTime.year, currentTime.month, currentTime.day);
     lv_label_set_text(dateLabel, dateStr);
     lv_obj_align(dateLabel, lv_scr_act(), LV_ALIGN_CENTER, 0, 30);
-    
-    lv_task_handler();
 }
 
 // Check if half-hour changed and vibrate if needed (only between 9:00 and 17:30)
@@ -258,8 +256,8 @@ void checkHourChange() {
     int currentHalfHour = currentTime.hour * 2 + (currentTime.minute >= 30 ? 1 : 0);
     
     // Check if we're within the notification time window (9:00 to 17:30)
-    // 9:00 = 18, 17:30 = 35
-    bool inNotificationWindow = (currentHalfHour >= 18 && currentHalfHour <= 35);
+    // 9:00 = 18, 22:30 = 45
+    bool inNotificationWindow = (currentHalfHour >= 18 && currentHalfHour <= 45);
     
     if (lastVibratedHalfHour == -1) {
         // First boot, just initialize without vibrating
