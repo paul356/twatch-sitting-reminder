@@ -221,12 +221,40 @@ void initializeDisplay() {
     Serial.println("Display system initialized");
 }
 
+// Calculate battery percentage from voltage using LiPo discharge curve
+int getBatteryPercentageFromVoltage() {
+    float voltage = watch->power->getBattVoltage() / 1000.0;  // Convert mV to V
+    int batteryPercent;
+    
+    // LiPo battery discharge curve approximation
+    if (voltage >= 4.2) {
+        batteryPercent = 100;
+    } else if (voltage >= 4.0) {
+        // 4.2V to 4.0V: 100% to 80%
+        batteryPercent = 80 + (int)((voltage - 4.0) / 0.2 * 20);
+    } else if (voltage >= 3.7) {
+        // 4.0V to 3.7V: 80% to 40%
+        batteryPercent = 40 + (int)((voltage - 3.7) / 0.3 * 40);
+    } else if (voltage >= 3.5) {
+        // 3.7V to 3.5V: 40% to 10%
+        batteryPercent = 10 + (int)((voltage - 3.5) / 0.2 * 30);
+    } else if (voltage >= 3.3) {
+        // 3.5V to 3.3V: 10% to 0%
+        batteryPercent = (int)((voltage - 3.3) / 0.2 * 10);
+    } else {
+        batteryPercent = 0;
+    }
+    
+    return batteryPercent;
+}
+
 // Update time display
 void updateTimeDisplay() {
     currentTime = watch->rtc->getDateTime();
     
-    // Update battery percentage
-    int batteryPercent = watch->power->getBattPercentage();
+    // Get battery percentage
+    int batteryPercent = getBatteryPercentageFromVoltage();
+    
     char batteryStr[8];
     snprintf(batteryStr, sizeof(batteryStr), "%d%%", batteryPercent);
     lv_label_set_text(batteryLabel, batteryStr);
