@@ -31,9 +31,7 @@ lv_obj_t *backgroundImg2 = nullptr; // Second background image
 lv_obj_t *hourHand = nullptr;
 lv_obj_t *minuteHand = nullptr;
 lv_obj_t *secondHand = nullptr;
-lv_obj_t *hourTip = nullptr;
-lv_obj_t *minuteTip = nullptr;
-lv_obj_t *secondTip = nullptr;
+lv_obj_t *centerCircle = nullptr;
 lv_obj_t *batteryLabel = nullptr;
 lv_obj_t *dateLabel = nullptr;
 lv_obj_t *yearLabel = nullptr;
@@ -298,7 +296,7 @@ lv_obj_t *setupGUI()
     lv_line_set_points(hourHand, hourPoints, 2);
     lv_line_set_auto_size(hourHand, true);
     lv_obj_set_style_local_line_width(hourHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, 4);
-    lv_obj_set_style_local_line_color(hourHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_BLUE);
+    lv_obj_set_style_local_line_color(hourHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_RED);
     lv_obj_set_style_local_line_rounded(hourHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, true);
     lv_obj_set_click(hourHand, false);
 
@@ -308,8 +306,8 @@ lv_obj_t *setupGUI()
     minuteHand = lv_line_create(screen, nullptr);
     lv_line_set_points(minuteHand, minutePoints, 2);
     lv_line_set_auto_size(minuteHand, true);
-    lv_obj_set_style_local_line_width(minuteHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, 3);
-    lv_obj_set_style_local_line_color(minuteHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_GREEN);
+    lv_obj_set_style_local_line_width(minuteHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, 4);
+    lv_obj_set_style_local_line_color(minuteHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_BLUE);
     lv_obj_set_style_local_line_rounded(minuteHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, true);
     lv_obj_set_click(minuteHand, false);
 
@@ -319,31 +317,19 @@ lv_obj_t *setupGUI()
     secondHand = lv_line_create(screen, nullptr);
     lv_line_set_points(secondHand, secondPoints, 2);
     lv_line_set_auto_size(secondHand, true);
-    lv_obj_set_style_local_line_width(secondHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, 2);
-    lv_obj_set_style_local_line_color(secondHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_RED);
+    lv_obj_set_style_local_line_width(secondHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, 4);
+    lv_obj_set_style_local_line_color(secondHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_GREEN);
     lv_obj_set_style_local_line_rounded(secondHand, LV_LINE_PART_MAIN, LV_STATE_DEFAULT, true);
     lv_obj_set_click(secondHand, false);
 
-    // Create hour hand tip (blue circle)
-    hourTip = lv_obj_create(screen, nullptr);
-    lv_obj_set_size(hourTip, 12, 12);
-    lv_obj_set_style_local_radius(hourTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_local_bg_color(hourTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_BLUE);
-    lv_obj_set_style_local_border_width(hourTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, 0);
-
-    // Create minute hand tip (green circle)
-    minuteTip = lv_obj_create(screen, nullptr);
-    lv_obj_set_size(minuteTip, 10, 10);
-    lv_obj_set_style_local_radius(minuteTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_local_bg_color(minuteTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_GREEN);
-    lv_obj_set_style_local_border_width(minuteTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, 0);
-
-    // Create second hand tip (red circle)
-    secondTip = lv_obj_create(screen, nullptr);
-    lv_obj_set_size(secondTip, 8, 8);
-    lv_obj_set_style_local_radius(secondTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_local_bg_color(secondTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_RED);
-    lv_obj_set_style_local_border_width(secondTip, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, 0);
+    // Create white center circle
+    centerCircle = lv_obj_create(screen, nullptr);
+    lv_obj_set_size(centerCircle, 16, 16);
+    lv_obj_set_style_local_radius(centerCircle, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_local_bg_color(centerCircle, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, LV_COLOR_WHITE);
+    lv_obj_set_style_local_border_width(centerCircle, LV_OBJ_PART_MAIN, LV_STATE_DEFAULT, 0);
+    lv_obj_align(centerCircle, screen, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_move_foreground(centerCircle); // Ensure circle is on top of needles
 
     // Create battery label in top right corner (outside the circular mask)
     batteryLabel = lv_label_create(screen, nullptr);
@@ -493,9 +479,7 @@ void updateTimeDisplay()
         lv_obj_move_foreground(hourHand);
         lv_obj_move_foreground(minuteHand);
         lv_obj_move_foreground(secondHand);
-        lv_obj_move_foreground(hourTip);
-        lv_obj_move_foreground(minuteTip);
-        lv_obj_move_foreground(secondTip);
+        lv_obj_move_foreground(centerCircle);
     }
 
     // Clock parameters
@@ -530,11 +514,6 @@ void updateTimeDisplay()
     lv_line_set_points(hourHand, hourPoints, 2);
     lv_line_set_points(minuteHand, minutePoints, 2);
     lv_line_set_points(secondHand, secondPoints, 2);
-
-    // Position tips at the end of hands (absolute screen coordinates)
-    lv_obj_set_pos(hourTip, hourPoints[1].x - 6, hourPoints[1].y - 6);
-    lv_obj_set_pos(minuteTip, minutePoints[1].x - 5, minutePoints[1].y - 5);
-    lv_obj_set_pos(secondTip, secondPoints[1].x - 4, secondPoints[1].y - 4);
 }
 
 // Check if half-hour changed and vibrate if needed (only between 9:00 and 17:30)
